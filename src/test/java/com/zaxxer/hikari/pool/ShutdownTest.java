@@ -341,6 +341,69 @@ public class ShutdownTest
       }
    }
 
+   @Test
+   public void testShutdownDoesNotWaitForCloserBlockedOnPoolLock() throws Exception
+   {
+      HikariConfig config = newHikariConfig();
+      config.setMinimumIdle(1);
+      config.setMaximumPoolSize(1);
+      config.setInitializationFailTimeout(0);
+      config.setDataSourceClassName("com.zaxxer.hikari.mocks.StubDataSource");
+
+      // the JVM picks which blocked thread gets the pool lock next, so block the two in both orders
+      for (boolean closerBlocksFirst : new boolean[] {true, false}) {
+         try (final HikariDataSource ds = new HikariDataSource(config)) {
+            final HikariPool pool = getPool(ds);
+            final Thread shutdownThread = new Thread(ds::close);
+
+            synchronized (pool) {
+               if (closerBlocksFirst) {
+                  pool.softEvictConnections();
+                  awaitBlocked(closerThread(ds));
+               }
+
+               shutdownThread.start();
+               awaitBlocked(shutdownThread);
+
+               if (!closerBlocksFirst) {
+                  pool.softEvictConnections();
+                  awaitBlocked(closerThread(ds));
+               }
+            }
+
+            final var start = currentTime();
+            shutdownThread.join();
+            assertTrue("Shutdown waited for the close connection executor, closerBlocksFirst=" + closerBlocksFirst, elapsedMillis(start) < SECONDS.toMillis(5));
+         }
+      }
+   }
+
+   private Thread closerThread(HikariDataSource ds)
+   {
+      final var start = currentTime();
+      while (elapsedMillis(start) < SECONDS.toMillis(5)) {
+         for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (thread.getName().equals(ds.getPoolName() + ":connection-closer")) {
+               return thread;
+            }
+         }
+         quietlySleep(10);
+      }
+      Assert.fail("No connection-closer thread");
+      return null;
+   }
+
+   private void awaitBlocked(Thread thread)
+   {
+      final var start = currentTime();
+      while (thread.getState() != Thread.State.BLOCKED) {
+         if (elapsedMillis(start) > SECONDS.toMillis(5)) {
+            Assert.fail(thread.getName() + " did not block on the pool lock");
+         }
+         quietlySleep(10);
+      }
+   }
+
    private int threadCount()
    {
       Thread[] threads = new Thread[Thread.activeCount() * 2];
