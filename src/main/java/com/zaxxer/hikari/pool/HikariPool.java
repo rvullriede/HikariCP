@@ -216,7 +216,7 @@ public final class HikariPool extends PoolBase implements HikariPoolMXBean, IBag
 
          softEvictConnections();
 
-         addConnectionExecutor.shutdown();
+         addConnectionExecutor.shutdownNow(); // the interrupt ends a creator's backoff sleep
          if (!addConnectionExecutor.awaitTermination(getLoginTimeout(), SECONDS)) {
             logger.warn("Timed-out waiting for add connection executor to shutdown");
          }

@@ -29,6 +29,7 @@ import static org.junit.Assert.assertTrue;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.logging.log4j.Level;
 import org.junit.After;
@@ -39,6 +40,7 @@ import org.junit.Test;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.mocks.StubConnection;
+import com.zaxxer.hikari.mocks.StubDataSource;
 import com.zaxxer.hikari.util.UtilityElf;
 
 /**
@@ -338,6 +340,43 @@ public class ShutdownTest
 
             ds.close();
          }
+      }
+   }
+
+   @Test
+   public void testShutdownInterruptsConnectionCreatorBackoff() throws Exception
+   {
+      final AtomicInteger failedConnects = new AtomicInteger();
+      StubDataSource stubDataSource = new StubDataSource() {
+         @Override
+         public Connection getConnection() throws SQLException
+         {
+            failedConnects.incrementAndGet();
+            throw new SQLException("database down");
+         }
+      };
+
+      HikariConfig config = newHikariConfig();
+      config.setMinimumIdle(1);
+      config.setMaximumPoolSize(1);
+      config.setInitializationFailTimeout(-1);
+      config.setDataSource(stubDataSource);
+
+      try (HikariDataSource ds = new HikariDataSource(config)) {
+         // the backoff doubles from 10ms, so the creator sleeps 1280ms after its 8th failed connect
+         long start = currentTime();
+         while (failedConnects.get() < 8) {
+            if (elapsedMillis(start) > SECONDS.toMillis(10)) {
+               Assert.fail("Connection creator did not reach its 1280ms backoff");
+            }
+            quietlySleep(10L);
+         }
+
+         long closeStart = currentTime();
+         ds.close();
+         long closeMillis = elapsedMillis(closeStart);
+
+         assertTrue("Shutdown waited for the connection creator backoff, close() took " + closeMillis + "ms", closeMillis < 500);
       }
    }
 
